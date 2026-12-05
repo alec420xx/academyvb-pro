@@ -1,0 +1,57 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --sat: env(safe-area-inset-top);
+  --sab: env(safe-area-inset-bottom);
+  --red: #ef2637;
+  color-scheme: dark;
+}
+
+@layer base {
+  body {
+    @apply bg-slate-950 text-slate-100 font-sans antialiased;
+    overscroll-behavior-y: none;
+    -webkit-tap-highlight-color: transparent;
+    -webkit-touch-callout: none;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  input, textarea { user-select: text; -webkit-user-select: text; }
+  :focus-visible { outline: 2px solid var(--red); outline-offset: 2px; }
+  ::selection { background: rgb(239 38 55 / .35); }
+}
+
+@layer utilities {
+  .pb-safe { padding-bottom: var(--sab); }
+  .font-wide { font-stretch: 112%; }
+  .font-wider { font-stretch: 125%; }
+}
+
+/* Pro Shop type: heavy weights run wide, tiny uppercase labels go mono. */
+.font-black, .font-extrabold { font-stretch: 112%; }
+.uppercase:is(.text-\[9px\], .text-\[10px\], .text-\[11px\], .text-xs) {
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  letter-spacing: .06em;
+  font-weight: 600;
+}
+
+.eyebrow {
+  font: 600 11px/1.4 "JetBrains Mono", ui-monospace, monospace;
+  letter-spacing: .1em; text-transform: uppercase; color: #9b978e;
+}
+.display {
+  font-weight: 900; font-stretch: 118%; text-transform: uppercase;
+  line-height: .95; letter-spacing: -.01em;
+}
+.pill-btn {
+  @apply inline-flex items-center justify-center gap-2 rounded-full font-extrabold uppercase tracking-wide transition active:scale-[.97];
+}
+.pill-primary { @apply pill-btn bg-red-600 text-white hover:bg-red-500; box-shadow: 0 10px 40px -14px #ef2637; }
+.pill-ghost { @apply pill-btn border border-slate-700 text-slate-100 hover:border-slate-400; }
+.glass-bar {
+  background: color-mix(in srgb, #0a0a0b 72%, transparent);
+  backdrop-filter: blur(18px) saturate(1.4);
+  -webkit-backdrop-filter: blur(18px) saturate(1.4);
+}

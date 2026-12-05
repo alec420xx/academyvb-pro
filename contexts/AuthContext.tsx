@@ -13,7 +13,13 @@ interface AuthContextType {
     signInWithGoogle: () => Promise<void>;
     logout: () => Promise<void>;
     authError: string | null;
+    /** Dev builds only: sign in as a local fake user whose data lives in localStorage. */
+    signInDemo?: (name: string) => void;
 }
+
+const DEMO_KEY = 'avb_demo_user';
+const isDev = import.meta.env.DEV;
+const demoUser = (name: string) => ({ uid: `demo-${name.toLowerCase()}`, email: `${name.toLowerCase()}@demo.local`, displayName: name, photoURL: null } as unknown as User);
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
@@ -33,9 +39,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }, 10000); // 10 second timeout
 
         const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
-            console.log('AuthProvider: Auth state changed', currentUser?.email || 'No user');
             clearTimeout(timeout);
-            setUser(currentUser);
+            const demoName = isDev ? localStorage.getItem(DEMO_KEY) : null;
+            setUser(currentUser ?? (demoName ? demoUser(demoName) : null));
             setLoading(false);
         }, (error) => {
             console.error('AuthProvider: Auth state error', error);
@@ -67,7 +73,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
     };
 
+    const signInDemo = isDev ? (name: string) => {
+        localStorage.setItem(DEMO_KEY, name);
+        setUser(demoUser(name));
+    } : undefined;
+
     const logout = async () => {
+        if (isDev && localStorage.getItem(DEMO_KEY)) {
+            localStorage.removeItem(DEMO_KEY);
+            setUser(null);
+            return;
+        }
         try {
             await signOut(auth);
         } catch (error) {
@@ -79,15 +95,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return (
             <div className="min-h-screen bg-slate-950 flex items-center justify-center">
                 <div className="text-center">
-                    <div className="animate-spin rounded-full h-12 w-12 border-t-2 border-b-2 border-red-600 mx-auto mb-4"></div>
-                    <p className="text-slate-400 text-sm">Loading...</p>
+                    <div className="animate-spin rounded-full h-10 w-10 border-2 border-slate-700 border-t-red-600 mx-auto mb-4"></div>
+                    <p className="eyebrow">Loading</p>
                 </div>
             </div>
         );
     }
 
     return (
-        <AuthContext.Provider value={{ user, loading, signInWithGoogle, logout, authError }}>
+        <AuthContext.Provider value={{ user, loading, signInWithGoogle, logout, authError, signInDemo }}>
             {children}
         </AuthContext.Provider>
     );

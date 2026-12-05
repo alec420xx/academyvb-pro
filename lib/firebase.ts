@@ -15,12 +15,6 @@ const firebaseConfig = {
 };
 
 // Debug logging to check if env vars are loaded
-console.log('Firebase config check:', {
-    hasApiKey: !!firebaseConfig.apiKey,
-    hasProjectId: !!firebaseConfig.projectId,
-    projectId: firebaseConfig.projectId,
-    authDomain: firebaseConfig.authDomain
-});
 
 if (!firebaseConfig.apiKey || !firebaseConfig.projectId) {
     console.error('CRITICAL: Firebase environment variables are missing!', firebaseConfig);

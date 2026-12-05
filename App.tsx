@@ -14,6 +14,7 @@ import { ClubLogo, CustomArrowIcon, DiagonalLineIcon, CourtIcon } from './compon
 import { useUserData } from './hooks/useUserData';
 import { useAuth } from './contexts/AuthContext';
 import { ScoutPage } from './components/scout/ScoutPage';
+import { Splash, Amp, FieldInput, GoogleG } from './components/Shell';
 // import { deepEqual } from './utils'; // We'll assume a helper or just use JSON.stringify inline for now
 
 // Simple deep equal helper for now
@@ -21,8 +22,8 @@ const deepEqual = (obj1: any, obj2: any) => JSON.stringify(obj1) === JSON.string
 
 export default function App() {
     // --- AUTH & DATA ---
-    const { user, teams, lineups, scoutOpponents, setTeams, setLineups, setScoutOpponents, isLoading, error: dataError, loadComplete, retry } = useUserData();
-    const { signInWithGoogle, logout } = useAuth();
+    const { user, teams, lineups, scoutOpponents, setTeams, setLineups, setScoutOpponents, isLoading, isSaving, error: dataError, loadComplete, retry, retrySave, remoteVersion } = useUserData();
+    const { signInWithGoogle, logout, signInDemo, authError } = useAuth();
 
     const [activeTab, setActiveTab] = useState<'roster' | 'board' | 'export' | 'scout'>('board');
     const [gameMode, setGameMode] = useState<GameMode>('offense');
@@ -82,15 +83,22 @@ export default function App() {
         }
     }, [lineups, currentTeamId, currentLineupId]);
 
-    // --- SYNC ROSTER WITH CURRENT TEAM ---
-    useEffect(() => {
-        if (!currentTeamId || teams.length === 0) return;
+    // Roster comes from the lineup (loadLineup); edits flow back to lineup + team below.
 
-        const activeTeam = teams.find(t => t.id === currentTeamId);
-        if (activeTeam && activeTeam.roster) {
-            setRoster(activeTeam.roster);
+    // --- APPLY EDITS FROM ANOTHER DEVICE / TAB ---
+    useEffect(() => {
+        if (!remoteVersion) return;
+        if (currentTeamId && !teams.some(t => t.id === currentTeamId)) {
+            setCurrentTeamId(teams[0]?.id ?? null);
+            setCurrentLineupId(null);
+            return;
         }
-    }, [currentTeamId, teams]);
+        const current = lineups.find(l => l.id === currentLineupId);
+        if (!current) { setCurrentLineupId(null); return; }
+        setSavedRotations(current.rotations || {});
+        if (current.roster?.length) setRoster(current.roster);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [remoteVersion]);
 
     // Interaction
     const [draggedPlayer, setDraggedPlayer] = useState<{ id: string, isBench: boolean } | null>(null);
@@ -437,13 +445,7 @@ export default function App() {
         setSavedRotations(newRotations);
 
         // Update lineups - this will trigger auto-save via useUserData
-        const updatedLineups = lineups.map(l => {
-            if (l.id === currentLineupId) {
-                return { ...l, rotations: newRotations, roster: roster };
-            }
-            return l;
-        });
-        setLineups(updatedLineups);
+        setLineups(prev => prev.map(l => l.id === currentLineupId ? { ...l, rotations: newRotations, roster: roster } : l));
 
         return newRotations;
     };
@@ -504,7 +506,7 @@ export default function App() {
         setPlayerPositions(newPositions);
         setRoster(newRoster);
         setSavedRotations(newRotations);
-        setLineups(lineups.map(l => l.id === currentLineupId ? { ...l, rotations: newRotations, roster: newRoster } : l));
+        setLineups(prev => prev.map(l => l.id === currentLineupId ? { ...l, rotations: newRotations, roster: newRoster } : l));
         // Undo only covers the current view, so it can't cleanly revert a lineup-wide swap
         setHistory([]);
         setFuture([]);
@@ -542,20 +544,25 @@ export default function App() {
     useEffect(() => {
         if (!currentTeamId || teams.length === 0) return;
         const timer = setTimeout(() => {
-            const activeTeam = teams.find(t => t.id === currentTeamId);
-            if (activeTeam && !deepEqual(activeTeam.roster, roster)) {
-                const updatedTeam = { ...activeTeam, roster: roster };
-                setTeams(teams.map(t => t.id === currentTeamId ? updatedTeam : t));
+            setTeams(prev => {
+                const t = prev.find(t => t.id === currentTeamId);
+                return t && !deepEqual(t.roster, roster) ? prev.map(x => x.id === currentTeamId ? { ...x, roster } : x) : prev;
+            });
+            if (currentLineupId) {
+                setLineups(prev => {
+                    const l = prev.find(l => l.id === currentLineupId);
+                    return l && l.teamId === currentTeamId && !deepEqual(l.roster, roster)
+                        ? prev.map(x => x.id === currentLineupId ? { ...x, roster } : x) : prev;
+                });
             }
-        }, 1000);
+        }, 400);
         return () => clearTimeout(timer);
-    }, [roster, currentTeamId]);
+    }, [roster, currentTeamId, currentLineupId]);
 
     // --- APP ACTIONS ---
     const createTeam = () => {
-        const newTeam: Team = { id: generateId('team'), name: newItemName || 'New Team', roster: DEFAULT_ROSTER };
-        setTeams([...teams, newTeam]);
-
+        const name = newItemName.trim() || 'New Team';
+        const newTeam: Team = { id: generateId('team'), name, roster: DEFAULT_ROSTER };
         // Auto-create a default lineup for the new team
         const defaultLineup: Lineup = {
             id: generateId('lineup'),
@@ -564,19 +571,21 @@ export default function App() {
             rotations: {},
             roster: DEFAULT_ROSTER
         };
-        setLineups([...lineups, defaultLineup]);
-        setCurrentLineupId(defaultLineup.id);
+        if (currentLineupId) saveCurrentState(); // keep the board edits of the team we're leaving
+        setTeams(prev => [...prev, newTeam]);
+        setLineups(prev => [...prev, defaultLineup]);
+        setCurrentTeamId(newTeam.id);
+        loadLineup(defaultLineup.id, [defaultLineup]);
 
         setNewItemName('');
         setIsTeamManagerOpen(false);
-        switchTeam(newTeam.id);
     };
 
     const switchTeam = (teamId: string) => {
-        saveCurrentState();
+        if (teamId === currentTeamId) { setIsTeamManagerOpen(false); return; }
+        if (currentLineupId) saveCurrentState();
         setCurrentTeamId(teamId);
-        const team = teams.find(t => t.id === teamId);
-        if (team) setRoster(team.roster);
+        setCurrentLineupId(null); // the effect below loads this team's first lineup
         setIsTeamManagerOpen(false);
     };
 
@@ -584,18 +593,20 @@ export default function App() {
         if (teams.length <= 1) return alert("Cannot delete last team.");
         const team = teams.find(t => t.id === id);
         if (!confirm(`Delete "${team?.name}"? This will also delete all lineups for this team.`)) return;
-        const newTeams = teams.filter(t => t.id !== id);
-        const newLineups = lineups.filter(l => l.teamId !== id);
-        setTeams(newTeams);
-        setLineups(newLineups);
-        if (currentTeamId === id) switchTeam(newTeams[0].id);
+        const nextTeam = teams.find(t => t.id !== id)!;
+        setTeams(prev => prev.filter(t => t.id !== id));
+        setLineups(prev => prev.filter(l => l.teamId !== id));
+        if (currentTeamId === id) {
+            setCurrentTeamId(nextTeam.id);
+            setCurrentLineupId(null);
+        }
     };
 
     const renameTeam = (id: string, newName: string) => {
         const targetTeam = teams.find(t => t.id === id);
         if (!targetTeam) return;
         const updatedTeam = { ...targetTeam, name: newName };
-        setTeams(teams.map(t => t.id === id ? updatedTeam : t));
+        setTeams(prev => prev.map(t => t.id === id ? updatedTeam : t));
         setEditId(null);
     };
 
@@ -603,19 +614,19 @@ export default function App() {
         const targetLineup = lineups.find(l => l.id === id);
         if (!targetLineup) return;
         const updatedLineup = { ...targetLineup, name: newName };
-        setLineups(lineups.map(l => l.id === id ? updatedLineup : l));
+        setLineups(prev => prev.map(l => l.id === id ? updatedLineup : l));
         setEditId(null);
     };
 
-    const createLineup = (name: string, rosterToUse: Player[], teamId = currentTeamId, currentLineupsList = lineups) => {
+    const createLineup = (name: string, rosterToUse: Player[], teamId = currentTeamId, _currentLineupsList?: Lineup[]) => {
         if (!teamId) return;
         const safeRoster = (rosterToUse && rosterToUse.length > 0) ? rosterToUse : DEFAULT_ROSTER;
-        const newLineup: Lineup = { id: generateId('lineup'), teamId: teamId, name: name, roster: safeRoster, rotations: {} };
-        const newLineups = [...currentLineupsList, newLineup];
-        setLineups(newLineups);
+        const newLineup: Lineup = { id: generateId('lineup'), teamId: teamId, name: name, roster: JSON.parse(JSON.stringify(safeRoster)), rotations: {} };
+        if (currentLineupId && teamId === currentTeamId) saveCurrentState();
+        setLineups(prev => [...prev, newLineup]);
 
-        if (newLineups.filter(l => l.teamId === teamId).length === 1 || teamId === currentTeamId) {
-            loadLineup(newLineup.id, newLineups);
+        if (teamId === currentTeamId) {
+            loadLineup(newLineup.id, [newLineup]);
         }
         setIsLineupManagerOpen(false);
         setNewItemName('');
@@ -653,7 +664,7 @@ export default function App() {
         const lineup = lineups.find(l => l.id === id);
         if (!confirm(`Delete "${lineup?.name}"?`)) return;
         const newLineups = lineups.filter(l => l.id !== id);
-        setLineups(newLineups);
+        setLineups(prev => prev.filter(l => l.id !== id));
 
         if (currentLineupId === id) {
             const remaining = newLineups.filter(l => l.teamId === currentTeamId);
@@ -671,9 +682,8 @@ export default function App() {
             roster: JSON.parse(JSON.stringify(source.roster)),
             rotations: JSON.parse(JSON.stringify(source.rotations || {}))
         };
-        const newLineups = [...lineups, newLineup];
-        setLineups(newLineups);
-        loadLineup(newLineup.id, newLineups);
+        setLineups(prev => [...prev, newLineup]);
+        loadLineup(newLineup.id, [newLineup]);
     };
 
     const initRotationDefaults = (rotNum: number, currentRoster: Player[], keepDrawings = false) => {
@@ -1401,30 +1411,26 @@ export default function App() {
     // --- LOGIN SCREEN ---
     if (!user) {
         return (
-            <div className="min-h-screen bg-slate-950 text-slate-100 font-sans flex items-center justify-center">
-                <div className="max-w-md w-full mx-4 bg-slate-900 rounded-2xl p-8 border border-slate-700">
-                    <div className="text-center mb-8">
-                        <div className="bg-black p-3 rounded-lg text-red-600 inline-block mb-4"><ClubLogo size={48} /></div>
-                        <h1 className="text-2xl font-black text-white mb-2">ACADEMYVB</h1>
-                        <p className="text-slate-400">Volleyball rotation planner</p>
-                    </div>
-                    <button
-                        onClick={signInWithGoogle}
-                        className="w-full py-3 bg-white text-slate-900 font-bold rounded-lg hover:bg-slate-100 transition-colors flex items-center justify-center gap-3"
-                    >
-                        <svg className="w-5 h-5" viewBox="0 0 24 24">
-                            <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/>
-                            <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/>
-                            <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"/>
-                            <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"/>
-                        </svg>
-                        Sign in with Google
+            <Splash
+                eyebrow="Washington Volleyball Academy · Coaches"
+                title={<>Lineups <Amp /> Rotations</>}
+                lede="Drag your six around the court for serve receive, offense and defense, then save it per team. Every coach gets their own account, teams and lineups."
+            >
+                <div className="grid gap-3 max-w-md">
+                    <button onClick={() => signInWithGoogle().catch(() => {})} className="pill-btn h-14 bg-slate-100 text-slate-950 hover:bg-white text-[15px]">
+                        <GoogleG /> Sign in with Google
                     </button>
-                    <p className="text-slate-500 text-sm text-center mt-6">
-                        Sign in to sync your data across devices
-                    </p>
+                    {signInDemo && (
+                        <div className="flex gap-2">
+                            {['Coach-A', 'Coach-B'].map(n => (
+                                <button key={n} onClick={() => signInDemo(n)} className="pill-ghost h-11 flex-1 text-xs">Dev: {n}</button>
+                            ))}
+                        </div>
+                    )}
+                    {authError && <p className="text-sm text-red-400">{authError}</p>}
+                    <p className="eyebrow mt-2">Your data syncs across every device you sign in on.</p>
                 </div>
-            </div>
+            </Splash>
         );
     }
 
@@ -1433,8 +1439,8 @@ export default function App() {
         return (
             <div className="min-h-screen bg-slate-950 flex items-center justify-center">
                 <div className="text-center">
-                    <div className="animate-spin rounded-full h-12 w-12 border-t-2 border-b-2 border-red-600 mx-auto mb-4"></div>
-                    <p className="text-slate-400 text-sm">Loading your data...</p>
+                    <div className="animate-spin rounded-full h-10 w-10 border-2 border-slate-700 border-t-red-600 mx-auto mb-4"></div>
+                    <p className="eyebrow">Loading your teams</p>
                 </div>
             </div>
         );
@@ -1443,34 +1449,15 @@ export default function App() {
     // --- ERROR SCREEN (load failed) ---
     if (dataError && !loadComplete) {
         return (
-            <div className="min-h-screen bg-slate-950 text-slate-100 font-sans flex items-center justify-center">
-                <div className="max-w-md w-full mx-4 bg-slate-900 rounded-2xl p-8 border border-red-700">
-                    <div className="text-center mb-6">
-                        <div className="bg-red-900 p-3 rounded-lg text-red-400 inline-block mb-4">
-                            <svg className="w-12 h-12" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-                            </svg>
-                        </div>
-                        <h1 className="text-xl font-black text-white mb-2">Connection Error</h1>
-                        <p className="text-slate-400 text-sm mb-2">Could not load your data.</p>
-                        <p className="text-slate-500 text-xs">{dataError}</p>
-                    </div>
-                    <button
-                        onClick={retry}
-                        className="w-full py-3 bg-red-600 hover:bg-red-700 text-white font-bold rounded-lg transition-colors flex items-center justify-center gap-2"
-                    >
-                        <RefreshCw size={18} /> Try Again
-                    </button>
-                    <button
-                        onClick={logout}
-                        className="w-full mt-3 py-2 text-slate-400 hover:text-white text-sm transition-colors"
-                    >
-                        Sign out
-                    </button>
+            <Splash eyebrow="Connection problem" title={<>Couldn’t load <span className="text-red-600">your data</span></>} lede={<>Nothing was changed or lost. Check your connection and try again.<span className="block mt-2 font-mono text-xs text-slate-500">{dataError}</span></>}>
+                <div className="flex flex-wrap gap-3">
+                    <button onClick={retry} className="pill-primary h-14 px-7 text-[15px]"><RefreshCw size={18} /> Try again</button>
+                    <button onClick={logout} className="pill-ghost h-14 px-7 text-[15px]">Sign out</button>
                 </div>
-            </div>
+            </Splash>
         );
     }
+
 
     // Check if user needs to complete setup (logged in, load succeeded, but no data)
     const needsSetup = loadComplete && (teams.length === 0 || !currentLineupId);
@@ -1494,60 +1481,42 @@ export default function App() {
 
     // Setup screen when user needs to create team/lineup
     if (needsSetup) {
+        const teamName = teams.find(t => t.id === currentTeamId)?.name;
         return (
-            <div className="min-h-screen bg-slate-950 text-slate-100 font-sans flex items-center justify-center">
-                <div className="max-w-md w-full mx-4 bg-slate-900 rounded-2xl p-8 border border-slate-700">
-                    <div className="text-center mb-8">
-                        <div className="bg-black p-3 rounded-lg text-red-600 inline-block mb-4"><ClubLogo size={48} /></div>
-                        <h1 className="text-2xl font-black text-white mb-2">Welcome to ACADEMYVB</h1>
-                        <p className="text-slate-400">Let's get you set up to start planning!</p>
-                    </div>
-
-                    {teams.length === 0 ? (
-                        <div className="space-y-4">
-                            <p className="text-slate-300 text-center">First, create a team:</p>
-                            <input
-                                type="text"
-                                placeholder="Team Name (e.g., Varsity)"
-                                className="w-full px-4 py-3 bg-slate-800 border border-slate-600 rounded-lg text-white placeholder-slate-500 focus:border-red-500 focus:outline-none"
-                                value={newItemName}
-                                onChange={(e) => setNewItemName(e.target.value)}
-                            />
-                            <button
-                                onClick={createTeam}
-                                disabled={!newItemName.trim()}
-                                className="w-full py-3 bg-red-600 hover:bg-red-700 disabled:bg-slate-700 disabled:cursor-not-allowed text-white font-bold rounded-lg transition-colors flex items-center justify-center gap-2"
-                            >
-                                <Plus size={20} /> Create Team
-                            </button>
-                        </div>
-                    ) : !currentLineupId ? (
-                        <div className="space-y-4">
-                            <p className="text-slate-300 text-center">Now, create a lineup for <span className="text-white font-bold">{teams.find(t => t.id === currentTeamId)?.name}</span>:</p>
-                            <input
-                                type="text"
-                                placeholder="Lineup Name (e.g., Lineup 1)"
-                                className="w-full px-4 py-3 bg-slate-800 border border-slate-600 rounded-lg text-white placeholder-slate-500 focus:border-red-500 focus:outline-none"
-                                value={newItemName}
-                                onChange={(e) => setNewItemName(e.target.value)}
-                            />
-                            <button
-                                onClick={() => createLineup(newItemName || 'Lineup 1', roster, currentTeamId, lineups)}
-                                className="w-full py-3 bg-red-600 hover:bg-red-700 text-white font-bold rounded-lg transition-colors flex items-center justify-center gap-2"
-                            >
-                                <Plus size={20} /> Create Lineup
-                            </button>
-                        </div>
-                    ) : null}
-
+            <Splash
+                eyebrow={teams.length === 0 ? 'Step 01 · Your team' : `Step 02 · ${teamName ?? 'Lineup'}`}
+                title={teams.length === 0 ? <>Name your <span className="text-red-600">team</span></> : <>First <span className="text-red-600">lineup</span></>}
+                lede={teams.length === 0
+                    ? 'Each team keeps its own roster and its own lineups. You can add more teams later from the team menu.'
+                    : 'A lineup is a starting six plus every rotation, phase and drawing you plan for it.'}
+            >
+                <form
+                    className="grid gap-4 max-w-md"
+                    onSubmit={(e) => {
+                        e.preventDefault();
+                        if (teams.length === 0) { if (newItemName.trim()) createTeam(); }
+                        else createLineup(newItemName.trim() || 'Lineup 1', roster, currentTeamId, lineups);
+                    }}
+                >
+                    <FieldInput
+                        label={teams.length === 0 ? 'Team name' : 'Lineup name'}
+                        placeholder={teams.length === 0 ? 'e.g. 16 Black' : 'e.g. 5-1 vs. strong servers'}
+                        value={newItemName}
+                        autoFocus
+                        onChange={(e) => setNewItemName(e.target.value)}
+                    />
                     <button
-                        onClick={logout}
-                        className="w-full mt-6 py-2 text-slate-400 hover:text-white text-sm transition-colors"
+                        type="submit"
+                        disabled={teams.length === 0 && !newItemName.trim()}
+                        className="pill-primary h-14 text-[15px] disabled:opacity-40 disabled:shadow-none"
                     >
-                        Sign out
+                        <Plus size={18} /> {teams.length === 0 ? 'Create team' : 'Create lineup'}
                     </button>
-                </div>
-            </div>
+                    <button type="button" onClick={logout} className="eyebrow justify-self-start hover:text-slate-100 transition-colors">
+                        Sign out · {user.email}
+                    </button>
+                </form>
+            </Splash>
         );
     }
 
@@ -1557,15 +1526,24 @@ export default function App() {
                 <PlayerToken player={roster.find(p => p.id === draggedPlayer.id)!} isDragging={true} isBench={true} style={{ position: 'fixed', left: mousePos.x, top: mousePos.y }} />
             )}
 
+            {dataError && loadComplete && (
+                <div role="alert" className="sticky top-0 z-[60] flex flex-wrap items-center justify-center gap-3 px-4 py-2 bg-red-600 text-white text-sm font-bold">
+                    <span>Not saved: {dataError}</span>
+                    <button onClick={() => retrySave()} disabled={isSaving} className="px-3 py-1 rounded-full bg-white text-red-700 text-xs font-extrabold uppercase disabled:opacity-60">
+                        {isSaving ? 'Saving…' : 'Retry'}
+                    </button>
+                </div>
+            )}
+
             {/* --- DESKTOP/TABLET HEADER --- */}
-            <header className="hidden md:block bg-slate-900 border-b border-slate-700 p-4 sticky top-0 z-50">
+            <header className="hidden md:block glass-bar border-b border-slate-800 px-4 py-3 sticky top-0 z-50">
                 <div className="max-w-7xl mx-auto relative flex items-center justify-between h-12">
 
                     {/* LEFT: LOGO & TITLE */}
                     <div className="flex-1 flex justify-start items-center gap-2 lg:gap-3">
-                        <div className="bg-black p-2 rounded-lg text-red-600"><ClubLogo size={24} /></div>
+                        <img src="/wvba-logo-white.png" alt="WVBA" width={34} height={38} className="h-10 w-auto" />
                         <div>
-                            <h1 className="text-lg lg:text-xl font-black tracking-tight text-white">ACADEMYVB <span className="text-red-500">v0.9.3</span></h1>
+                            <h1 className="eyebrow leading-none">AcademyVB Pro</h1>
                             <div className="flex items-center gap-1 lg:gap-2 text-[10px] lg:text-xs text-slate-400 mt-1 max-w-[400px]">
                                 {isEditingHeaderTeam ? (
                                     <input
@@ -1628,20 +1606,20 @@ export default function App() {
 
                     {/* CENTER: NAV ABSOLUTE POSITIONED */}
                     <div className="absolute left-1/2 top-1/2 transform -translate-x-1/2 -translate-y-1/2">
-                        <div className="flex bg-slate-800 rounded-lg p-1 border border-slate-700">
-                            <button onClick={() => setActiveTab('roster')} className={`flex items-center gap-2 px-3 py-1.5 lg:px-4 lg:py-2 rounded-md text-sm font-bold transition-all ${activeTab === 'roster' ? 'bg-red-600 text-white shadow-lg' : 'text-slate-400 hover:text-white hover:bg-slate-700'}`}>
+                        <div className="flex bg-slate-900 rounded-full p-1 border border-slate-800">
+                            <button onClick={() => setActiveTab('roster')} className={`flex items-center gap-2 px-3 py-1.5 lg:px-4 lg:py-2 rounded-full text-sm font-bold transition-all ${activeTab === 'roster' ? 'bg-red-600 text-white shadow-lg' : 'text-slate-400 hover:text-white hover:bg-slate-700'}`}>
                                 <Users size={16} />
                                 <span className="hidden lg:inline">Roster</span>
                             </button>
-                            <button onClick={() => setActiveTab('board')} className={`flex items-center gap-2 px-3 py-1.5 lg:px-4 lg:py-2 rounded-md text-sm font-bold transition-all ${activeTab === 'board' ? 'bg-red-600 text-white shadow-lg' : 'text-slate-400 hover:text-white hover:bg-slate-700'}`}>
+                            <button onClick={() => setActiveTab('board')} className={`flex items-center gap-2 px-3 py-1.5 lg:px-4 lg:py-2 rounded-full text-sm font-bold transition-all ${activeTab === 'board' ? 'bg-red-600 text-white shadow-lg' : 'text-slate-400 hover:text-white hover:bg-slate-700'}`}>
                                 <CourtIcon size={16} />
                                 <span className="hidden lg:inline">Court</span>
                             </button>
-                            <button onClick={() => { setActiveTab('export'); saveCurrentState(); }} className={`flex items-center gap-2 px-3 py-1.5 lg:px-4 lg:py-2 rounded-md text-sm font-bold transition-all ${activeTab === 'export' ? 'bg-red-600 text-white shadow-lg' : 'text-slate-400 hover:text-white hover:bg-slate-700'}`}>
+                            <button onClick={() => { setActiveTab('export'); saveCurrentState(); }} className={`flex items-center gap-2 px-3 py-1.5 lg:px-4 lg:py-2 rounded-full text-sm font-bold transition-all ${activeTab === 'export' ? 'bg-red-600 text-white shadow-lg' : 'text-slate-400 hover:text-white hover:bg-slate-700'}`}>
                                 <Trophy size={16} />
                                 <span className="hidden lg:inline">Plan</span>
                             </button>
-                            <button onClick={() => setActiveTab('scout')} className={`flex items-center gap-2 px-3 py-1.5 lg:px-4 lg:py-2 rounded-md text-sm font-bold transition-all ${activeTab === 'scout' ? 'bg-amber-600 text-white shadow-lg' : 'text-slate-400 hover:text-white hover:bg-slate-700'}`}>
+                            <button onClick={() => setActiveTab('scout')} className={`flex items-center gap-2 px-3 py-1.5 lg:px-4 lg:py-2 rounded-full text-sm font-bold transition-all ${activeTab === 'scout' ? 'bg-amber-600 text-white shadow-lg' : 'text-slate-400 hover:text-white hover:bg-slate-700'}`}>
                                 <Shield size={16} />
                                 <span className="hidden lg:inline">Scout</span>
                             </button>
@@ -1654,12 +1632,12 @@ export default function App() {
                         {user ? (
                             <div className="flex items-center gap-3 pl-3 border-l border-slate-800">
                                 {user.photoURL ? (
-                                    <img src={user.photoURL} alt="User" className="w-8 h-8 rounded-md" />
+                                    <img src={user.photoURL} alt="" referrerPolicy="no-referrer" className="w-8 h-8 rounded-full" />
                                 ) : (
-                                    <div className="w-8 h-8 rounded-md bg-blue-600 flex items-center justify-center font-bold text-white">{user.email?.[0].toUpperCase()}</div>
+                                    <div className="w-8 h-8 rounded-full bg-red-600 flex items-center justify-center font-bold text-white">{user.email?.[0].toUpperCase()}</div>
                                 )}
                                 <div className="text-xs text-right hidden lg:block">
-                                    <div className="font-bold text-white leading-none">{user.displayName}</div>
+                                    <div className="font-bold text-white leading-none">{user.displayName || user.email}</div>
                                     <button onClick={() => logout()} className="text-[10px] text-slate-400 hover:text-red-400 leading-none mt-1">Sign Out</button>
                                 </div>
                             </div>
@@ -1670,10 +1648,10 @@ export default function App() {
                             </button>
                         )}
 
-                        <button onClick={() => setIsTeamManagerOpen(true)} className="p-2 lg:px-3 lg:py-2 rounded-lg bg-slate-800 border border-slate-700 text-sm font-bold text-slate-300 hover:bg-slate-700 hover:text-white transition-colors" title="Teams">
+                        <button onClick={() => setIsTeamManagerOpen(true)} className="px-4 py-2 rounded-full border border-slate-700 text-sm font-bold text-slate-200 hover:border-slate-400 hover:text-white transition-colors" title="Teams">
                             <span>Teams</span>
                         </button>
-                        <button onClick={() => setIsLineupManagerOpen(true)} className="p-2 lg:px-3 lg:py-2 rounded-lg bg-slate-800 border border-slate-700 text-sm font-bold text-slate-300 hover:bg-slate-700 hover:text-white transition-colors" title="Lineups">
+                        <button onClick={() => setIsLineupManagerOpen(true)} className="px-4 py-2 rounded-full border border-slate-700 text-sm font-bold text-slate-200 hover:border-slate-400 hover:text-white transition-colors" title="Lineups">
                             <span>Lineups</span>
                         </button>
                     </div>
@@ -1682,11 +1660,11 @@ export default function App() {
 
             {/* --- MOBILE HEADER --- */}
             {/* ADDED: pt-[calc(0.75rem+env(safe-area-inset-top))] to respect notch area */}
-            <header className="md:hidden bg-slate-900 border-b border-slate-800 px-3 pb-3 pt-[calc(0.75rem+env(safe-area-inset-top))] sticky top-0 z-50 flex justify-between items-center shadow-lg">
+            <header className="md:hidden glass-bar border-b border-slate-800 px-3 pb-3 pt-[calc(0.75rem+env(safe-area-inset-top))] sticky top-0 z-50 flex justify-between items-center shadow-lg">
                 <div className="flex items-center gap-2">
-                    <div className="bg-black p-1.5 rounded-md text-red-600"><ClubLogo size={18} /></div>
+                    <img src="/wvba-logo-white.png" alt="WVBA" width={26} height={29} className="h-8 w-auto" />
                     <div className="leading-none">
-                        <div className="font-black text-white text-sm tracking-tight">ACADEMYVB <span className="text-red-500">v0.9.3</span></div>
+                        <div className="eyebrow !text-[10px]">AcademyVB Pro</div>
                         <div className="flex items-center gap-1 mt-0.5">
                             <div className="text-[10px] text-slate-400 font-bold truncate max-w-[100px]" onClick={() => setIsTeamManagerOpen(true)}>{teams.find(t => t.id === currentTeamId)?.name}</div>
                             <span className="text-[8px] text-slate-600">/</span>
@@ -1699,9 +1677,9 @@ export default function App() {
                     <div className="flex gap-2 items-center">
                         <div className="flex bg-slate-800 rounded p-0.5 border border-slate-700">
                             <button onClick={() => setGameMode('offense')} className={`px-2 py-1 rounded text-[10px] font-bold ${gameMode === 'offense' ? 'bg-red-600 text-white' : 'text-slate-400'}`}>OFF</button>
-                            <button onClick={() => setGameMode('defense')} className={`px-2 py-1 rounded text-[10px] font-bold ${gameMode === 'defense' ? 'bg-blue-600 text-white' : 'text-slate-400'}`}>DEF</button>
+                            <button onClick={() => setGameMode('defense')} className={`px-2 py-1 rounded text-[10px] font-bold ${gameMode === 'defense' ? 'bg-slate-100 text-slate-950' : 'text-slate-400'}`}>DEF</button>
                         </div>
-                        <button onClick={() => handleExport('full-report-grid', `GamePlan-${gameMode}`)} disabled={isExporting} className={`${gameMode === 'offense' ? 'bg-red-600' : 'bg-blue-600'} text-white p-1.5 rounded border border-white/10 shadow-lg`}><Download size={16} /></button>
+                        <button onClick={() => handleExport('full-report-grid', `GamePlan-${gameMode}`)} disabled={isExporting} className={`${gameMode === 'offense' ? 'bg-red-600' : 'bg-slate-100 !text-slate-950'} text-white p-1.5 rounded border border-white/10 shadow-lg`}><Download size={16} /></button>
                     </div>
                 ) : (
                     <div className="flex gap-2 items-center">
@@ -1779,7 +1757,7 @@ export default function App() {
                                             autoFocus
                                         />
                                     ) : (
-                                        <button onClick={() => loadLineup(l.id)} className="flex-1 text-left font-bold text-sm text-slate-200">{l.name}</button>
+                                        <button onClick={() => { if (l.id !== currentLineupId) { saveCurrentState(); loadLineup(l.id); } else setIsLineupManagerOpen(false); }} className="flex-1 text-left font-bold text-sm text-slate-200">{l.name}</button>
                                     )}
                                     <div className="flex items-center gap-2">
                                         {currentLineupId === l.id && <span className="text-[10px] font-bold bg-red-500 text-white px-2 py-0.5 rounded-full">ACTIVE</span>}
@@ -1818,7 +1796,7 @@ export default function App() {
                                         <h3 className="text-xs font-black text-slate-500 uppercase tracking-widest">Phase</h3>
                                         <div className="flex bg-slate-900 rounded-md p-0.5 border border-slate-700">
                                             <button onClick={() => handleViewChange(currentRotation, 'receive1', 'offense')} className={`px-2 py-1 rounded text-[10px] font-bold ${gameMode === 'offense' ? 'bg-red-600 text-white' : 'text-slate-400'}`}>OFF</button>
-                                            <button onClick={() => handleViewChange(currentRotation, 'base', 'defense')} className={`px-2 py-1 rounded text-[10px] font-bold ${gameMode === 'defense' ? 'bg-blue-600 text-white' : 'text-slate-400'}`}>DEF</button>
+                                            <button onClick={() => handleViewChange(currentRotation, 'base', 'defense')} className={`px-2 py-1 rounded text-[10px] font-bold ${gameMode === 'defense' ? 'bg-slate-100 text-slate-950' : 'text-slate-400'}`}>DEF</button>
                                         </div>
                                     </div>
                                     <div className="flex flex-col gap-2 mb-4">
@@ -2011,7 +1989,7 @@ export default function App() {
                                         </button>
                                         <button
                                             onClick={() => setGameMode('defense')}
-                                            className={`px-4 py-2 rounded-md text-xs font-bold transition-all ${gameMode === 'defense' ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-400 hover:text-white'}`}
+                                            className={`px-4 py-2 rounded-md text-xs font-bold transition-all ${gameMode === 'defense' ? 'bg-slate-100 text-slate-950 shadow-sm' : 'text-slate-400 hover:text-white'}`}
                                         >
                                             DEF
                                         </button>

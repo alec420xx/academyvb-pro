@@ -1,20 +1,20 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
-</div>
+# AcademyVB Pro
 
-# Run and deploy your AI Studio app
+Volleyball lineup and rotation planner for WVBA coaches: drag players around the court for serve receive, offense and defense, plan per rotation, print game plans, and scout opponents.
 
-This contains everything you need to run your app locally.
+Live: https://academyvb-pro.vercel.app (Vercel deploys on push to `main`).
 
-View your app in AI Studio: https://ai.studio/apps/drive/1IvMO0EbbpvGBSEUkP3nSxyv4j56l4vsF
+## Accounts and data
+- Coaches sign in with Google (Firebase Auth). Each coach's teams, lineups and scouting live in their own Firestore doc, `users/{uid}`, and the Firestore rules keep it private to that coach.
+- Every team has its own roster and lineups. Every lineup keeps its own rotations, phases, drawings and notes.
+- Edits save automatically (debounced) and sync live to the same coach's other devices and tabs.
 
-## Run Locally
+## Run locally
+1. `npm install`
+2. Create `.env.local` with the `VITE_FIREBASE_*` values from the Firebase console (Project settings → Your apps). They're the same public web-config values that ship in the production bundle.
+3. `npm run dev` → http://localhost:3000
 
-**Prerequisites:**  Node.js
+In dev, the sign-in screen also shows **Dev: Coach-A / Coach-B** buttons. They're fake local accounts stored in localStorage, for testing multiple users without Google. They're compiled out of production builds.
 
-
-1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
-   `npm run dev`
+## Styling
+Tailwind (built, not the CDN) with the Academy Pro Shop palette in `tailwind.config.js`: warm blacks, bone text, red `#ef2637`, Archivo and JetBrains Mono. Shared page chrome lives in `components/Shell.tsx`, global type rules in `index.css`.

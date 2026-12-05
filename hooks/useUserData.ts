@@ -1,210 +1,181 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useRef, MutableRefObject } from 'react';
 import { useAuth } from '../contexts/AuthContext';
-import { loadUserData, saveUserData, UserData } from '../services/storage';
+import { loadUserData, saveUserData, subscribeUserData, UserData } from '../services/storage';
 import { Team, Lineup, ScoutOpponent } from '../types';
 
+type Updater<T> = T | ((prev: T) => T);
+
+/**
+ * One signed-in coach's data: their teams, lineups and scouting.
+ * Lives in users/{uid}; nobody else can read or write it (Firestore rules).
+ *
+ * Setters accept either a value or a `prev => next` function. Several updates in
+ * one click compose correctly because each resolves against the latest ref,
+ * not a stale render closure.
+ */
 export function useUserData() {
     const { user } = useAuth();
-    const [teams, setTeams] = useState<Team[]>([]);
-    const [lineups, setLineups] = useState<Lineup[]>([]);
-    const [scoutOpponents, setScoutOpponents] = useState<ScoutOpponent[]>([]);
+    const [teams, setTeamsState] = useState<Team[]>([]);
+    const [lineups, setLineupsState] = useState<Lineup[]>([]);
+    const [scoutOpponents, setScoutState] = useState<ScoutOpponent[]>([]);
     const [isLoading, setIsLoading] = useState(true);
     const [isSaving, setIsSaving] = useState(false);
     const [error, setError] = useState<string | null>(null);
-    const [loadComplete, setLoadComplete] = useState(false); // Track if we've loaded successfully
+    const [loadComplete, setLoadComplete] = useState(false);
+    /** Bumps whenever data written by another device/tab is applied. */
+    const [remoteVersion, setRemoteVersion] = useState(0);
 
-    // Refs to always have current values
-    const teamsRef = useRef<Team[]>(teams);
-    const lineupsRef = useRef<Lineup[]>(lineups);
-    const scoutOpponentsRef = useRef<ScoutOpponent[]>(scoutOpponents);
+    const teamsRef = useRef<Team[]>([]);
+    const lineupsRef = useRef<Lineup[]>([]);
+    const scoutRef = useRef<ScoutOpponent[]>([]);
+    const loadCompleteRef = useRef(false);
+    const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const dirtyRef = useRef(false);
+    /** lastUpdated stamp of the newest version this device has seen or written. */
+    const versionRef = useRef(0);
 
-    // Keep refs in sync
-    useEffect(() => { teamsRef.current = teams; }, [teams]);
-    useEffect(() => { lineupsRef.current = lineups; }, [lineups]);
-    useEffect(() => { scoutOpponentsRef.current = scoutOpponents; }, [scoutOpponents]);
+    const apply = (data: UserData) => {
+        teamsRef.current = data.teams;
+        lineupsRef.current = data.lineups;
+        scoutRef.current = data.scoutOpponents;
+        setTeamsState(data.teams);
+        setLineupsState(data.lineups);
+        setScoutState(data.scoutOpponents);
+        versionRef.current = data.lastUpdated || 0;
+    };
 
-    // Debounce timer ref
-    const saveTimerRef = useRef<NodeJS.Timeout | null>(null);
-
-    // Load data when user logs in
     const loadData = useCallback(async () => {
         if (!user) return;
-
         setIsLoading(true);
         setError(null);
         setLoadComplete(false);
-
+        loadCompleteRef.current = false;
         try {
-            console.log('useUserData: Starting load for user', user.uid);
-            const data = await loadUserData(user.uid);
-            setTeams(data.teams);
-            setLineups(data.lineups);
-            setScoutOpponents(data.scoutOpponents);
-            teamsRef.current = data.teams;
-            lineupsRef.current = data.lineups;
-            scoutOpponentsRef.current = data.scoutOpponents;
-            setLoadComplete(true); // Mark load as complete - now saves are allowed
-            console.log('useUserData: Load SUCCESS -', data.teams.length, 'teams,', data.lineups.length, 'lineups,', data.scoutOpponents.length, 'scoutOpponents');
+            apply(await loadUserData(user.uid));
+            loadCompleteRef.current = true;
+            setLoadComplete(true);
         } catch (err: any) {
-            console.error('useUserData: Load FAILED', err);
+            // Leave loadComplete false so nothing can overwrite the stored data.
             setError(err.message || 'Failed to load data');
-            // DON'T set loadComplete - this prevents saves from overwriting data
         } finally {
             setIsLoading(false);
         }
     }, [user]);
 
     useEffect(() => {
+        if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+        dirtyRef.current = false;
+        apply({ teams: [], lineups: [], scoutOpponents: [], lastUpdated: 0 });
         if (!user) {
-            setTeams([]);
-            setLineups([]);
-            setScoutOpponents([]);
             setIsLoading(false);
             setLoadComplete(false);
+            loadCompleteRef.current = false;
             return;
         }
         loadData();
     }, [user, loadData]);
 
-    // Immediate save function - ONLY saves if we've loaded successfully first
     const doSave = useCallback(async () => {
-        if (!user) return;
-
-        // CRITICAL: Don't save if we haven't loaded successfully
-        // This prevents overwriting existing data when load fails
-        if (!loadComplete) {
-            console.warn('useUserData: BLOCKING SAVE - load not complete, would overwrite data');
-            return;
-        }
-
-        const dataToSave = {
-            teams: teamsRef.current,
-            lineups: lineupsRef.current,
-            scoutOpponents: scoutOpponentsRef.current,
-            lastUpdated: Date.now()
-        };
-
-        console.log('useUserData: Saving...', {
-            teams: dataToSave.teams.length,
-            lineups: dataToSave.lineups.length,
-            scoutOpponents: dataToSave.scoutOpponents.length
-        });
-
+        saveTimerRef.current = null;
+        if (!user || !loadCompleteRef.current || !dirtyRef.current) return;
+        dirtyRef.current = false;
+        const stamp = Math.max(Date.now(), versionRef.current + 1);
+        versionRef.current = stamp;
         setIsSaving(true);
         try {
-            await saveUserData(user.uid, dataToSave);
-            console.log('useUserData: Save success');
+            await saveUserData(user.uid, {
+                teams: teamsRef.current,
+                lineups: lineupsRef.current,
+                scoutOpponents: scoutRef.current,
+                lastUpdated: stamp,
+            });
             setError(null);
         } catch (err: any) {
-            console.error('useUserData: Save error', err);
-            setError(err.message || 'Failed to save data');
+            dirtyRef.current = true; // keep it pending so the next change or retry resends it
+            const msg = String(err?.message || err);
+            setError(/exceeds the maximum|too large|1048576/i.test(msg)
+                ? 'Too much data to save in one account document. Delete old lineups or scouting sets, then try again.'
+                : msg || 'Failed to save');
         } finally {
             setIsSaving(false);
         }
-    }, [user, loadComplete]);
+    }, [user]);
 
-    // Debounced save - schedules a save after changes settle
     const scheduleSave = useCallback((immediate = false) => {
-        if (saveTimerRef.current) {
-            clearTimeout(saveTimerRef.current);
-        }
-        if (immediate) {
-            doSave();
-        } else {
-            saveTimerRef.current = setTimeout(doSave, 500); // Reduced from 1000ms
-        }
+        dirtyRef.current = true;
+        if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = setTimeout(doSave, immediate ? 0 : 500);
     }, [doSave]);
 
-    // Update teams and trigger save (immediate for create/delete)
-    const updateTeams = useCallback((newTeams: Team[]) => {
-        console.log('useUserData: updateTeams called with', newTeams.length, 'teams');
-        const wasEmpty = teamsRef.current.length === 0;
-        const isCreatingOrDeleting = newTeams.length !== teamsRef.current.length;
-        setTeams(newTeams);
-        teamsRef.current = newTeams;
-        // Immediate save for first team or when adding/removing teams
-        scheduleSave(wasEmpty || isCreatingOrDeleting);
-    }, [scheduleSave]);
+    const makeSetter = <T,>(ref: MutableRefObject<T[]>, set: (v: T[]) => void) =>
+        (next: Updater<T[]>) => {
+            const prev = ref.current;
+            const value = typeof next === 'function' ? (next as (p: T[]) => T[])(prev) : next;
+            if (value === prev) return;
+            ref.current = value;
+            set(value);
+            scheduleSave(value.length !== prev.length);
+        };
 
-    // Update lineups and trigger save (immediate for create/delete)
-    const updateLineups = useCallback((newLineups: Lineup[]) => {
-        console.log('useUserData: updateLineups called with', newLineups.length, 'lineups');
-        const wasEmpty = lineupsRef.current.length === 0;
-        const isCreatingOrDeleting = newLineups.length !== lineupsRef.current.length;
-        setLineups(newLineups);
-        lineupsRef.current = newLineups;
-        // Immediate save for first lineup or when adding/removing lineups
-        scheduleSave(wasEmpty || isCreatingOrDeleting);
-    }, [scheduleSave]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    const setTeams = useCallback(makeSetter(teamsRef, setTeamsState), [scheduleSave]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    const setLineups = useCallback(makeSetter(lineupsRef, setLineupsState), [scheduleSave]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    const setScoutOpponents = useCallback(makeSetter(scoutRef, setScoutState), [scheduleSave]);
 
-    // Update scout opponents and trigger save
-    const updateScoutOpponents = useCallback((newOpponents: ScoutOpponent[]) => {
-        console.log('useUserData: updateScoutOpponents called with', newOpponents.length, 'opponents');
-        const wasEmpty = scoutOpponentsRef.current.length === 0;
-        const isCreatingOrDeleting = newOpponents.length !== scoutOpponentsRef.current.length;
-        setScoutOpponents(newOpponents);
-        scoutOpponentsRef.current = newOpponents;
-        // Immediate save for first opponent or when adding/removing opponents
-        scheduleSave(wasEmpty || isCreatingOrDeleting);
-    }, [scheduleSave]);
-
-    // Force save immediately (for critical operations)
     const forceSave = useCallback(async () => {
-        if (saveTimerRef.current) {
-            clearTimeout(saveTimerRef.current);
-            saveTimerRef.current = null;
-        }
+        if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
         await doSave();
     }, [doSave]);
 
-    // Cleanup on unmount - force save pending changes
+    // Live sync: pick up edits made on another device or tab.
     useEffect(() => {
+        if (!user || !loadComplete) return;
+        return subscribeUserData(user.uid, (data) => {
+            if (!data || (data.lastUpdated || 0) <= versionRef.current) return;
+            if (dirtyRef.current || saveTimerRef.current) return; // local edits win; they save next
+            apply(data);
+            setRemoteVersion(v => v + 1);
+        });
+    }, [user, loadComplete]);
+
+    // Flush pending edits when the tab is hidden or closed.
+    useEffect(() => {
+        const flush = () => { if (dirtyRef.current) forceSave(); };
+        const onVisibility = () => { if (document.visibilityState === 'hidden') flush(); };
+        const onBeforeUnload = (e: BeforeUnloadEvent) => {
+            if (!dirtyRef.current) return;
+            flush();
+            e.preventDefault();
+            e.returnValue = '';
+        };
+        document.addEventListener('visibilitychange', onVisibility);
+        window.addEventListener('pagehide', flush);
+        window.addEventListener('beforeunload', onBeforeUnload);
         return () => {
-            if (saveTimerRef.current) {
-                clearTimeout(saveTimerRef.current);
-                // Force immediate save on unmount
-                doSave();
-            }
+            document.removeEventListener('visibilitychange', onVisibility);
+            window.removeEventListener('pagehide', flush);
+            window.removeEventListener('beforeunload', onBeforeUnload);
         };
-    }, [doSave]);
-
-    // Save before page unload
-    useEffect(() => {
-        const handleBeforeUnload = () => {
-            if (saveTimerRef.current) {
-                clearTimeout(saveTimerRef.current);
-                // Sync save before page closes
-                const data = {
-                    teams: teamsRef.current,
-                    lineups: lineupsRef.current,
-                    scoutOpponents: scoutOpponentsRef.current,
-                    lastUpdated: Date.now()
-                };
-                // Use sendBeacon for reliable delivery on page close
-                if (user && navigator.sendBeacon) {
-                    // Can't use sendBeacon with Firestore directly, but log the attempt
-                    console.log('useUserData: Page unloading with pending save');
-                }
-            }
-        };
-
-        window.addEventListener('beforeunload', handleBeforeUnload);
-        return () => window.removeEventListener('beforeunload', handleBeforeUnload);
-    }, [user]);
+    }, [forceSave]);
 
     return {
         user,
         teams,
         lineups,
         scoutOpponents,
-        setTeams: updateTeams,
-        setLineups: updateLineups,
-        setScoutOpponents: updateScoutOpponents,
+        setTeams,
+        setLineups,
+        setScoutOpponents,
         isLoading,
         isSaving,
         error,
         loadComplete,
+        remoteVersion,
         retry: loadData,
-        forceSave
+        retrySave: forceSave,
+        forceSave,
     };
 }

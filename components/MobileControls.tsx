@@ -61,7 +61,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
                         </button>
                         <button
                             onClick={() => handleViewChange(currentRotation, 'base', 'defense')}
-                            className={`px-3 py-1 rounded text-[10px] font-bold ${gameMode === 'defense' ? 'bg-blue-600 text-white' : 'text-slate-400'
+                            className={`px-3 py-1 rounded text-[10px] font-bold ${gameMode === 'defense' ? 'bg-slate-100 text-slate-950' : 'text-slate-400'
                                 }`}
                         >
                             DEF

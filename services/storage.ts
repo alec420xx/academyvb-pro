@@ -1,4 +1,4 @@
-import { doc, getDoc, setDoc, collection, getDocs } from 'firebase/firestore';
+import { doc, getDoc, setDoc, collection, getDocs, onSnapshot } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { Team, Lineup, ScoutOpponent } from '../types';
 
@@ -72,10 +72,18 @@ const migrateOldData = async (userId: string): Promise<UserData | null> => {
     }
 };
 
+// Dev-only demo accounts (see AuthContext) keep their data in localStorage.
+const isDemo = (userId: string) => import.meta.env.DEV && userId.startsWith('demo-');
+const demoKey = (userId: string) => `avb_demo_data_${userId}`;
+
 /**
  * Load all user data from Firestore with timeout
  */
 export const loadUserData = async (userId: string): Promise<UserData> => {
+    if (isDemo(userId)) {
+        const raw = localStorage.getItem(demoKey(userId));
+        return raw ? { ...DEFAULT_USER_DATA, ...JSON.parse(raw) } : { ...DEFAULT_USER_DATA, lastUpdated: Date.now() };
+    }
     console.log('loadUserData: Loading for user', userId);
     console.log('loadUserData: Online status:', navigator.onLine);
 
@@ -150,6 +158,10 @@ export const loadUserData = async (userId: string): Promise<UserData> => {
  * Save all user data to Firestore
  */
 export const saveUserData = async (userId: string, data: UserData): Promise<void> => {
+    if (isDemo(userId)) {
+        localStorage.setItem(demoKey(userId), JSON.stringify(data));
+        return;
+    }
     try {
         console.log('saveUserData: Saving for user', userId, {
             teams: data.teams?.length || 0,
@@ -159,11 +171,39 @@ export const saveUserData = async (userId: string, data: UserData): Promise<void
         const userRef = doc(db, 'users', userId);
         await setDoc(userRef, {
             ...data,
-            lastUpdated: Date.now()
+            lastUpdated: data.lastUpdated || Date.now()
         });
         console.log('saveUserData: Success');
     } catch (error: any) {
         console.error('saveUserData: Error', error.message);
         throw error;
     }
+};
+
+/**
+ * Listen for changes to a user's document (e.g. edits from their other devices).
+ * Returns an unsubscribe function.
+ */
+export const subscribeUserData = (userId: string, onData: (data: UserData | null) => void): (() => void) => {
+    const normalize = (d: any): UserData => ({
+        teams: d?.teams || [],
+        lineups: d?.lineups || [],
+        scoutOpponents: d?.scoutOpponents || [],
+        lastUpdated: d?.lastUpdated || 0,
+    });
+    if (isDemo(userId)) {
+        const onStorage = (e: StorageEvent) => {
+            if (e.key === demoKey(userId) && e.newValue) onData(normalize(JSON.parse(e.newValue)));
+        };
+        window.addEventListener('storage', onStorage);
+        return () => window.removeEventListener('storage', onStorage);
+    }
+    return onSnapshot(
+        doc(db, 'users', userId),
+        (snap) => {
+            if (snap.metadata.hasPendingWrites) return; // our own local write echoing back
+            onData(snap.exists() ? normalize(snap.data()) : null);
+        },
+        (err) => console.warn('subscribeUserData:', err.message),
+    );
 };

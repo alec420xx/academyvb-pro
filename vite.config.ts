@@ -1,11 +1,10 @@
 import path from 'path';
-import { defineConfig, loadEnv } from 'vite';
+import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
 import { VitePWA } from 'vite-plugin-pwa';
 
-export default defineConfig(({ mode }) => {
-  const env = loadEnv(mode, '.', '');
+export default defineConfig(() => {
   return {
     server: {
       port: 3000,
@@ -20,8 +19,8 @@ export default defineConfig(({ mode }) => {
           name: 'ACADEMYVB PRO Coaching Tool',
           short_name: 'ACADEMYVB',
           description: 'Professional Volleyball Coaching & Strategy Tool',
-          theme_color: '#0f172a',
-          background_color: '#0f172a',
+          theme_color: '#0a0a0b',
+          background_color: '#0a0a0b',
           display: 'standalone',
           orientation: 'landscape',
           scope: '/',
@@ -49,10 +48,6 @@ export default defineConfig(({ mode }) => {
     ],
     build: {
       chunkSizeWarningLimit: 1500
-    },
-    define: {
-      'process.env.API_KEY': JSON.stringify(env.GEMINI_API_KEY),
-      'process.env.GEMINI_API_KEY': JSON.stringify(env.GEMINI_API_KEY)
     },
     resolve: {
       alias: {
