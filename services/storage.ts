@@ -169,10 +169,11 @@ export const saveUserData = async (userId: string, data: UserData): Promise<void
             scoutOpponents: data.scoutOpponents?.length || 0
         });
         const userRef = doc(db, 'users', userId);
-        await setDoc(userRef, {
+        // JSON round-trip drops `undefined` fields, which Firestore rejects.
+        await setDoc(userRef, JSON.parse(JSON.stringify({
             ...data,
             lastUpdated: data.lastUpdated || Date.now()
-        });
+        })));
         console.log('saveUserData: Success');
     } catch (error: any) {
         console.error('saveUserData: Error', error.message);

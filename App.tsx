@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { Users, Pencil, Move, Trash2, Undo, Redo, ChevronRight, UserPlus, X, RefreshCw, Camera, FolderOpen, Plus, Download, Trophy, Shield, Loader2, Hexagon, Layout, FileText, LogIn, LogOut, Copy, Type } from 'lucide-react';
-import { Player, DrawingPath, PlayerPosition, Team, Lineup, SavedRotationData, GameMode } from './types';
+import { Player, PlayerRole, DrawingPath, PlayerPosition, Team, Lineup, SavedRotationData, GameMode } from './types';
 import { OFFENSE_PHASES, DEFENSE_PHASES, DEFAULT_ROSTER, getRoleColor, DRAWING_COLORS } from './constants';
 import { generateId, getStorageKey, getPlayerZone, calculateDefaultPositions, isFrontRow, isPointInPolygon, distToSegment, getCentroid } from './utils';
 import { Court } from './components/Court';
@@ -15,6 +15,7 @@ import { useUserData } from './hooks/useUserData';
 import { useAuth } from './contexts/AuthContext';
 import { ScoutPage } from './components/scout/ScoutPage';
 import { Splash, Amp, FieldInput, GoogleG } from './components/Shell';
+import { NewLineupForm } from './components/managers/NewLineupForm';
 // import { deepEqual } from './utils'; // We'll assume a helper or just use JSON.stringify inline for now
 
 // Simple deep equal helper for now
@@ -546,7 +547,13 @@ export default function App() {
         const timer = setTimeout(() => {
             setTeams(prev => {
                 const t = prev.find(t => t.id === currentTeamId);
-                return t && !deepEqual(t.roster, roster) ? prev.map(x => x.id === currentTeamId ? { ...x, roster } : x) : prev;
+                if (!t) return prev;
+                // Team roster = same players, but each keeps their MAIN position (lineups hold their own).
+                const merged = roster.map(lp => {
+                    const tp = (t.roster || []).find(p => p.id === lp.id);
+                    return tp ? withInfo(tp, lp) : { ...lp };
+                });
+                return deepEqual(t.roster, merged) ? prev : prev.map(x => x.id === currentTeamId ? { ...x, roster: merged } : x);
             });
             if (currentLineupId) {
                 setLineups(prev => {
@@ -558,6 +565,63 @@ export default function App() {
         }, 400);
         return () => clearTimeout(timer);
     }, [roster, currentTeamId, currentLineupId]);
+
+    // --- ROSTER: team-wide details vs. per-lineup positions ---
+    /** Copy name/number/alt position from `src` onto `p`, keeping p's role. */
+    const withInfo = (p: Player, src: Player): Player => {
+        const out: Player = { ...p, name: src.name, number: src.number };
+        if (src.altRole) out.altRole = src.altRole; else delete out.altRole;
+        return out;
+    };
+    const teamRoster = teams.find(t => t.id === currentTeamId)?.roster || [];
+    /** Everyone on the team with their main position, for pickers. */
+    const teamPlayers: Player[] = [
+        ...roster.map(p => { const tp = teamRoster.find(t => t.id === p.id); return tp ? withInfo(tp, p) : p; }),
+        ...teamRoster.filter(t => !roster.some(p => p.id === t.id)),
+    ];
+
+    const updatePlayerInfo = (id: string, patch: Partial<Pick<Player, 'name' | 'number' | 'role' | 'altRole'>>) => {
+        if (patch.number !== undefined && patch.number.length > 4) return;
+        if ('role' in patch && patch.role) {
+            // Main position is team-wide. If they're playing their old main here, move them with it.
+            const newMain = patch.role;
+            const oldMain = teamRoster.find(p => p.id === id)?.role ?? roster.find(p => p.id === id)?.role;
+            setTeams(prev => prev.map(t => t.id !== currentTeamId ? t : {
+                ...t, roster: (t.roster.some(p => p.id === id) ? t.roster : [...t.roster, roster.find(p => p.id === id)!])
+                    .map(p => {
+                        if (p.id !== id) return p;
+                        const out = { ...p, role: newMain };
+                        if (out.altRole === newMain) delete out.altRole;
+                        return out;
+                    }),
+            }));
+            setRoster(prev => prev.map(p => {
+                if (p.id !== id) return p;
+                const out = { ...p, role: p.role === oldMain ? newMain : p.role };
+                if (out.altRole === newMain) delete out.altRole;
+                return out;
+            }));
+            return;
+        }
+        const apply = (p: Player): Player => {
+            if (p.id !== id) return p;
+            const out = { ...p, ...patch } as Player;
+            if (!out.altRole) delete out.altRole;
+            return out;
+        };
+        setRoster(prev => prev.map(apply));
+        // Name / number / alt are the same in every lineup of this team.
+        setLineups(prev => prev.map(l => l.teamId === currentTeamId && l.id !== currentLineupId && l.roster?.some(p => p.id === id)
+            ? { ...l, roster: l.roster.map(apply) } : l));
+    };
+
+    const setLineupRole = (id: string, role: PlayerRole) => {
+        setRoster(prev => prev.map(p => p.id === id ? { ...p, role } : p));
+    };
+
+    const addPlayer = () => {
+        setRoster(prev => [...prev, { id: generateId('p'), role: 'DS', name: 'New', number: '' }]);
+    };
 
     // --- APP ACTIONS ---
     const createTeam = () => {
@@ -636,7 +700,9 @@ export default function App() {
         const target = sourceLineups.find(l => l.id === id);
         if (!target) return;
         setCurrentLineupId(id);
-        const validRoster = (target.roster && target.roster.length > 0) ? target.roster : DEFAULT_ROSTER;
+        const tRoster = teams.find(t => t.id === target.teamId)?.roster || [];
+        const validRoster = ((target.roster && target.roster.length > 0) ? target.roster : DEFAULT_ROSTER)
+            .map(p => { const tp = tRoster.find(t => t.id === p.id); return tp ? withInfo(p, tp) : p; });
         setRoster(validRoster);
         setSavedRotations(target.rotations || {});
         setCurrentRotation(1);
@@ -1387,14 +1453,6 @@ export default function App() {
         }
     }, [mode]);
 
-    const updateRoster = (index: number, field: keyof Player, value: string) => {
-        if (field === 'number' && value.length > 4) return;
-        const newRoster = [...roster];
-        // @ts-ignore
-        newRoster[index] = { ...newRoster[index], [field]: value };
-        setRoster(newRoster);
-    };
-
     const deletePlayer = (id: string) => {
         const player = roster.find(p => p.id === id);
         const onCourt = activePlayerIds.includes(id) || Object.values(savedRotations).some((r: SavedRotationData) => r.activePlayers?.includes(id));
@@ -1739,7 +1797,7 @@ export default function App() {
 
             {isLineupManagerOpen && (
                 <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
-                    <div className="bg-slate-900 border border-slate-700 p-0 rounded-xl shadow-2xl w-full max-w-[500px] overflow-hidden">
+                    <div className="bg-slate-900 border border-slate-700 p-0 rounded-[22px] shadow-2xl w-full max-w-[520px] max-h-[92vh] overflow-y-auto">
                         <div className="p-4 md:p-6 border-b border-slate-700 flex justify-between items-center bg-slate-800">
                             <h2 className="text-lg md:text-xl font-bold text-white">Lineups</h2>
                             <button onClick={() => setIsLineupManagerOpen(false)} className="text-slate-400 hover:text-white"><X size={20} /></button>
@@ -1769,8 +1827,13 @@ export default function App() {
                             ))}
                         </div>
                         <div className="p-4 md:p-6 bg-slate-800 border-t border-slate-700">
-                            <input type="text" placeholder="New Lineup Name" className="w-full p-3 bg-slate-900 border border-slate-600 rounded-lg mb-3 text-white outline-none" value={newItemName} onChange={(e) => setNewItemName(e.target.value)} />
-                            <button onClick={() => createLineup(newItemName || 'New Lineup', roster)} className="w-full p-3 bg-red-600 hover:bg-red-500 text-white rounded-lg font-bold text-sm flex items-center justify-center gap-2"><Plus size={16} /> Create Lineup</button>
+                            <NewLineupForm
+                                key={currentLineupId ?? 'none'}
+                                players={teamPlayers}
+                                defaultStarters={roster.slice(0, 6).map(p => p.id)}
+                                defaultLiberoId={roster.find((p, i) => i >= 6 && p.role === 'L')?.id ?? null}
+                                onCreate={(name, r) => createLineup(name, r)}
+                            />
                         </div>
                     </div>
                 </div>
@@ -2186,8 +2249,11 @@ export default function App() {
                 {activeTab === 'roster' && (
                     <RosterView
                         roster={roster}
-                        setRoster={setRoster}
-                        updateRoster={updateRoster}
+                        teamRoster={teamRoster}
+                        lineupName={lineups.find(l => l.id === currentLineupId)?.name || 'this lineup'}
+                        onAddPlayer={addPlayer}
+                        onUpdateInfo={updatePlayerInfo}
+                        onSetLineupRole={setLineupRole}
                         deletePlayer={deletePlayer}
                     />
                 )}

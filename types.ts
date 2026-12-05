@@ -5,7 +5,10 @@ export interface Player {
   id: string;
   name: string;
   number: string;
+  /** Position this player plays in the current lineup (lineup.roster) or their main position (team.roster). */
   role: PlayerRole;
+  /** Secondary position they can also play, e.g. an OH who can swing to OPP. Team-wide. */
+  altRole?: PlayerRole;
 }
 
 export interface Point {

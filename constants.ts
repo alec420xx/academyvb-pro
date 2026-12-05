@@ -29,6 +29,27 @@ export const DEFAULT_ROSTER: Player[] = [
   { id: 'p12', role: 'M', name: 'Sub Middle', number: '14' },
 ];
 
+/** Positions a coach can pick, in the order shown in menus. */
+export const ROLE_OPTIONS: PlayerRole[] = ['S', 'OH1', 'OH2', 'M1', 'M2', 'OPP', 'L', 'DS', 'OH', 'M'];
+
+export const ROLE_NAMES: Record<string, string> = {
+  S: 'Setter', OH: 'Outside', OH1: 'Outside 1', OH2: 'Outside 2', M: 'Middle', M1: 'Middle 1', M2: 'Middle 2',
+  OPP: 'Opposite', L: 'Libero', DS: 'Def. spec', Bench: 'Bench', Open: 'Open', '?': '?',
+};
+
+/** OH1/OH2/OH are all "OH", M1/M2/M are all "M": used to match players to a spot. */
+export const roleFamily = (r?: string) => !r ? '' : r.startsWith('OH') ? 'OH' : r.startsWith('M') ? 'M' : r;
+
+/** Starting spots in rotation order (roster index 0-5 → zones 1,2,3,4,5,6 in rotation 1). */
+export const STARTING_SLOTS: { role: PlayerRole; label: string }[] = [
+  { role: 'S', label: 'Setter' },
+  { role: 'OH1', label: 'Outside 1' },
+  { role: 'M1', label: 'Middle 1' },
+  { role: 'OPP', label: 'Opposite' },
+  { role: 'OH2', label: 'Outside 2' },
+  { role: 'M2', label: 'Middle 2' },
+];
+
 // Define colors in one place to ensure drawing tools match tokens
 export const COLOR_PALETTE = {
   Red: '#dc2626',    // OPP
